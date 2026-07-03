@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>反応拡散系 チューリングパターン ラボ</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { background: #000; font-family: 'Segoe UI', sans-serif; }
+  #rdCanvas { display: block; image-rendering: pixelated; cursor: crosshair; touch-action: none; }
+  .ctrl-panel {
+    position: fixed; top: 0; right: 0; width: 200px;
+    background: rgba(10,10,20,0.92); backdrop-filter: blur(8px);
+    border-left: 1px solid rgba(255,255,255,0.1);
+    height: 100vh; overflow-y: auto; z-index: 10; padding: 10px;
+  }
+  .ctrl-panel label { color: #9ca3af; font-size: 10px; display: block; }
+  .ctrl-panel input[type=range] { width: 100%; accent-color: #34d399; margin: 2px 0 6px; }
+  .preset-btn { font-size: 10px; padding: 3px 6px; border-radius: 5px; cursor: pointer; border: 1px solid rgba(255,255,255,0.15); color: #d1d5db; background: rgba(255,255,255,0.05); margin: 2px; display: inline-block; transition: all 0.15s; }
+  .preset-btn:hover { background: rgba(52,211,153,0.2); border-color: #34d399; }
+  .cmap-btn { font-size: 10px; padding: 3px 6px; border-radius: 5px; cursor: pointer; border: 1px solid rgba(255,255,255,0.15); color: #d1d5db; background: rgba(255,255,255,0.05); margin: 2px; transition: all 0.15s; }
+  .cmap-btn.active { border-color: #34d399; background: rgba(52,211,153,0.2); }
+  .val-display { color: #34d399; font-size: 10px; }
+</style>
+</head>
+<body>
+<canvas id="rdCanvas" aria-label="反応拡散シミュレーション"></canvas>
+
+<div class="ctrl-panel" id="ctrlPanel">
+  <h2 class="text-white font-bold text-xs mb-2">🧬 チューリングパターン</h2>
+  <div id="fpsDisp" class="text-green-400 text-xs mb-2">FPS: --</div>
+
+  <div class="mb-1">
+    <label>Feed率 (F)</label>
+    <input type="range" id="feedSlider" min="0.01" max="0.1" step="0.001" value="0.055">
+    <span class="val-display" id="feedVal">0.055</span>
+  </div>
+  <div class="mb-1">
+    <label>Kill率 (K)</label>
+    <input type="range" id="killSlider" min="0.04" max="0.07" step="0.001" value="0.062">
+    <span class="val-display" id="killVal">0.062</span>
+  </div>
+  <div class="mb-2">
+    <label>速度 (フレームスキップ)</label>
+    <input type="range" id="speedSlider" min="1" max="20" step="1" value="5">
+    <span class="val-display" id="speedVal">5</span>
+  </div>
+
+  <div class="mb-2">
+    <label class="mb-1">プリセット</label>
+    <div>
+      <button class="preset-btn" onclick="setPreset('spots')" aria-label="スポット">🐆スポット</button>
+      <button class="preset-btn" onclick="setPreset('stripes')" aria-label="縞">🦓縞</button>
+      <button class="preset-btn" onclick="setPreset('maze')" aria-label="迷路">🌀迷路</button>
+      <button class="preset-btn" onclick="setPreset('coral')" aria-label="珊瑚">🪸珊瑚</button>
+      <button class="preset-btn" onclick="setPreset('wave')" aria-label="波動">🌊波動</button>
+      <button class="preset-btn" onclick="setPreset('chaos')" aria-label="カオス">💥カオス</button>
+    </div>
+  </div>
+
+  <div class="mb-2">
+    <label class="mb-1">カラーマップ</label>
+    <div>
+      <button class="cmap-btn active" onclick="setColorMap('gray')" id="cmap-gray">グレー</button>
+      <button class="cmap-btn" onclick="setColorMap('heat')" id="cmap-heat">熱</button>
+      <button class="cmap-btn" onclick="setColorMap('rainbow')" id="cmap-rainbow">虹</button>
+      <button class="cmap-btn" onclick="setColorMap('greenblack')" id="cmap-greenblack">黒緑</button>
+    </div>
+  </div>
+
+  <button onclick="splashCenter()" class="w-full py-1 text-xs rounded bg-blue-900 border border-blue-700 text-blue-300 hover:bg-blue-800 mb-1 focus:outline-none focus:ring-1 focus:ring-blue-500">
+    💧 中央を撹乱
+  </button>
+  <button onclick="saveSnapshot()" class="w-full py-1 text-xs rounded bg-green-900 border border-green-700 text-green-300 hover:bg-green-800 mb-1 focus:outline-none focus:ring-1 focus:ring-green-500">
+    📷 スナップショット
+  </button>
+  <button onclick="resetSim()" class="w-full py-1 text-xs rounded bg-red-900 border border-red-700 text-red-300 hover:bg-red-800 focus:outline-none focus:ring-1 focus:ring-red-500">
+    🔄 リセット
+  </button>
+
+  <p class="text-gray-600 text-xs mt-2">クリックで初期条件撹乱</p>
+</div>
+
+<script>
+const N = 200;
+const DA = 1.0, DB = 0.5;
+let F = 0.055, K = 0.062;
+let stepsPerFrame = 5;
+let colorMap = 'gray';
+
+let u = new Float32Array(N*N), v = new Float32Array(N*N);
+let un = new Float32Array(N*N), vn = new Float32Array(N*N);
+
+const canvas = document.getElementById('rdCanvas');
+const ctx = canvas.getContext('2d');
+let imgData, pixBuf;
+
+function setupCanvas() {
+  const panelW = 200;
+  const size = Math.min(window.innerWidth - panelW, window.innerHeight);
+  canvas.width = N; canvas.height = N;
+  canvas.style.width = (window.innerWidth - panelW) + 'px';
+  canvas.style.height = window.innerHeight + 'px';
+  canvas.style.position = 'fixed';
+  canvas.style.top = '0'; canvas.style.left = '0';
+  imgData = ctx.createImageData(N, N);
+  pixBuf = imgData.data;
+}
+setupCanvas();
+window.addEventListener('resize', setupCanvas);
+
+function resetSim() {
+  u.fill(1); v.fill(0);
+  // Central seed
+  const cx = N/2|0, cy = N/2|0;
+  for (let dy = -5; dy <= 5; dy++) {
+    for (let dx = -5; dx <= 5; dx++) {
+      const idx = (cy+dy)*N + (cx+dx);
+      if (idx >= 0 && idx < N*N) { u[idx] = 0.5; v[idx] = 0.25; }
+    }
+  }
+}
+
+function splashCenter() {
+  const cx = (Math.random()*N*0.8 + N*0.1)|0;
+  const cy = (Math.random()*N*0.8 + N*0.1)|0;
+  const r = 8 + Math.random()*10;
+  for (let dy = -r; dy <= r; dy++) {
+    for (let dx = -r; dx <= r; dx++) {
+      if (dx*dx+dy*dy > r*r) continue;
+      const xi = (cx+dx)|0, yj = (cy+dy)|0;
+      if (xi<0||xi>=N||yj<0||yj>=N) continue;
+      const idx = yj*N+xi;
+      u[idx] = 0.5 + (Math.random()-0.5)*0.2;
+      v[idx] = 0.25 + (Math.random()-0.5)*0.1;
+    }
+  }
+}
+
+function idx(x,y) { return ((y+N)%N)*N + ((x+N)%N); }
+
+function step() {
+  for (let y = 0; y < N; y++) {
+    for (let x = 0; x < N; x++) {
+      const i = y*N + x;
+      const ui = u[i], vi = v[i];
+      // Laplacian (with wrap)
+      const lapU = u[idx(x+1,y)] + u[idx(x-1,y)] + u[idx(x,y+1)] + u[idx(x,y-1)] - 4*ui;
+      const lapV = v[idx(x+1,y)] + v[idx(x-1,y)] + v[idx(x,y+1)] + v[idx(x,y-1)] - 4*vi;
+      const uvv = ui * vi * vi;
+      un[i] = ui + (DA*lapU - uvv + F*(1-ui)) * 1.0;
+      vn[i] = vi + (DB*lapV + uvv - (F+K)*vi) * 1.0;
+      un[i] = Math.max(0, Math.min(1, un[i]));
+      vn[i] = Math.max(0, Math.min(1, vn[i]));
+    }
+  }
+  // Swap
+  const tu = u; u = un; un = tu;
+  const tv = v; v = vn; vn = tv;
+}
+
+const CMAPS = {
+  gray: (t) => [t*255, t*255, t*255],
+  heat: (t) => {
+    const r = Math.min(255, t*3*255);
+    const g = Math.min(255, Math.max(0, (t*3-1)*255));
+    const b = Math.min(255, Math.max(0, (t*3-2)*255));
+    return [r,g,b];
+  },
+  rainbow: (t) => {
+    const h = (1-t)*240;
+    const s=100,l=50;
+    const c=(1-Math.abs(2*l/100-1))*s/100;
+    const x=c*(1-Math.abs((h/60)%2-1));
+    const m=l/100-c/2;
+    let r,g,b;
+    if(h<60){r=c;g=x;b=0}else if(h<120){r=x;g=c;b=0}else if(h<180){r=0;g=c;b=x}else if(h<240){r=0;g=x;b=c}else{r=x;g=0;b=c}
+    return [(r+m)*255,(g+m)*255,(b+m)*255];
+  },
+  greenblack: (t) => [0, t*255, t*100]
+};
+
+function render() {
+  const cmap = CMAPS[colorMap];
+  for (let i = 0; i < N*N; i++) {
+    const t = 1 - v[i];
+    const [r,g,b] = cmap(Math.max(0,Math.min(1,t)));
+    const p = i*4;
+    pixBuf[p] = r; pixBuf[p+1] = g; pixBuf[p+2] = b; pixBuf[p+3] = 255;
+  }
+  ctx.putImageData(imgData, 0, 0);
+}
+
+let lastTime = 0, frameCount = 0;
+function animate(ts) {
+  for (let s = 0; s < stepsPerFrame; s++) step();
+  render();
+  frameCount++;
+  if (ts - lastTime > 1000) {
+    document.getElementById('fpsDisp').textContent = `FPS: ${frameCount}`;
+    frameCount = 0; lastTime = ts;
+  }
+  requestAnimationFrame(animate);
+}
+
+// Click to splash
+canvas.addEventListener('click', (e) => {
+  const rect = canvas.getBoundingClientRect();
+  const px = ((e.clientX - rect.left) / rect.width * N)|0;
+  const py = ((e.clientY - rect.top) / rect.height * N)|0;
+  for (let dy = -6; dy <= 6; dy++) {
+    for (let dx = -6; dx <= 6; dx++) {
+      if (dx*dx+dy*dy > 36) continue;
+      const xi = (px+dx+N)%N, yj = (py+dy+N)%N;
+      u[yj*N+xi] = 0.5; v[yj*N+xi] = 0.25;
+    }
+  }
+});
+
+function setPreset(name) {
+  const presets = {
+    spots:   { f: 0.036, k: 0.064 },
+    stripes: { f: 0.026, k: 0.051 },
+    maze:    { f: 0.029, k: 0.057 },
+    coral:   { f: 0.054, k: 0.063 },
+    wave:    { f: 0.014, k: 0.045 },
+    chaos:   { f: 0.026, k: 0.052 }
+  };
+  const p = presets[name];
+  F = p.f; K = p.k;
+  document.getElementById('feedSlider').value = F;
+  document.getElementById('killSlider').value = K;
+  document.getElementById('feedVal').textContent = F.toFixed(3);
+  document.getElementById('killVal').textContent = K.toFixed(3);
+  resetSim();
+}
+
+function setColorMap(cm) {
+  colorMap = cm;
+  document.querySelectorAll('.cmap-btn').forEach(b => b.classList.remove('active'));
+  document.getElementById('cmap-'+cm).classList.add('active');
+}
+
+function saveSnapshot() {
+  const link = document.createElement('a');
+  link.download = `turing-pattern-${Date.now()}.png`;
+  link.href = canvas.toDataURL('image/png');
+  link.click();
+}
+
+document.getElementById('feedSlider').addEventListener('input', (e) => {
+  F = parseFloat(e.target.value);
+  document.getElementById('feedVal').textContent = F.toFixed(3);
+});
+document.getElementById('killSlider').addEventListener('input', (e) => {
+  K = parseFloat(e.target.value);
+  document.getElementById('killVal').textContent = K.toFixed(3);
+});
+document.getElementById('speedSlider').addEventListener('input', (e) => {
+  stepsPerFrame = parseInt(e.target.value);
+  document.getElementById('speedVal').textContent = stepsPerFrame;
+});
+
+// Additional random seeds for variety within same preset
+function addRandomSeed() {
+  for (let i = 0; i < 3; i++) {
+    const cx = (Math.random()*N*0.7 + N*0.15)|0;
+    const cy = (Math.random()*N*0.7 + N*0.15)|0;
+    for (let dy=-3; dy<=3; dy++) {
+      for (let dx=-3; dx<=3; dx++) {
+        if (dx*dx+dy*dy>9) continue;
+        const xi=(cx+dx+N)%N, yj=(cy+dy+N)%N;
+        u[yj*N+xi] = 0.5+Math.random()*0.1;
+        v[yj*N+xi] = 0.25+Math.random()*0.1;
+      }
+    }
+  }
+}
+
+// Touch support for splash
+canvas.addEventListener('touchstart', (e) => {
+  e.preventDefault();
+  const rect = canvas.getBoundingClientRect();
+  const px = ((e.touches[0].clientX - rect.left) / rect.width * N)|0;
+  const py = ((e.touches[0].clientY - rect.top) / rect.height * N)|0;
+  for (let dy=-6; dy<=6; dy++) {
+    for (let dx=-6; dx<=6; dx++) {
+      if (dx*dx+dy*dy>36) continue;
+      const xi=(px+dx+N)%N, yj=(py+dy+N)%N;
+      u[yj*N+xi] = 0.5; v[yj*N+xi] = 0.25;
+    }
+  }
+}, {passive:false});
+
+// Keyboard shortcuts
+document.addEventListener('keydown', (e) => {
+  const k = e.key.toLowerCase();
+  if (k === 'r') resetSim();
+  if (k === ' ') { e.preventDefault(); splashCenter(); }
+  if (k === 's') saveSnapshot();
+  if (k === '1') setPreset('spots');
+  if (k === '2') setPreset('stripes');
+  if (k === '3') setPreset('maze');
+  if (k === '4') setPreset('coral');
+  if (k === '5') setPreset('wave');
+  if (k === '6') setPreset('chaos');
+});
+
+resetSim();
+addRandomSeed();
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>
